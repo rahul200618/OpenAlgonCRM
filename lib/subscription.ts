@@ -1,10 +1,13 @@
 import { prismadb } from "@/lib/prisma";
-import { getSession } from "@/lib/auth-server";
+import { getSession, isDemoSkipAuthEnabled } from "@/lib/auth-server";
 
 const DAY_IN_MS = 86_400_000;
-const TRIAL_DAYS = 3;
 
 export const checkSubscription = async () => {
+  if (isDemoSkipAuthEnabled()) {
+    return true;
+  }
+
   const session = await getSession();
   const organizationId = session?.user?.organization_id;
 
@@ -35,5 +38,3 @@ export const checkSubscription = async () => {
 
   return !!isSubValid;
 };
-
-

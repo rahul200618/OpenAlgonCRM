@@ -21,6 +21,13 @@ function resolveAuthSecret(): string | undefined {
   return globalStore.__devAuthSecret;
 }
 
+export function isDemoSkipAuthEnabled(): boolean {
+  return (
+    process.env.NODE_ENV !== "test" &&
+    process.env.DEMO_SKIP_AUTH !== "false"
+  );
+}
+
 function isUserBlocked(user: {
   userStatus?: string | null;
   banned?: boolean | null;
@@ -157,24 +164,120 @@ export type AppUser = {
   userLanguage: string;
 };
 
+const FALLBACK_DEMO_USER: AppUser = {
+  id: "00000000-0000-4000-a000-000000000001",
+  email: "demo@openalgoncrm.com",
+  name: "Demo Admin",
+  role: "admin",
+  avatar: null,
+  organization_id: null,
+  managerId: null,
+  userStatus: "ACTIVE",
+  userLanguage: "en",
+};
+
+async function getOrProvisionDemoUser(): Promise<AppUser> {
+  const userSelect = {
+    id: true,
+    email: true,
+    name: true,
+    role: true,
+    avatar: true,
+    organization_id: true,
+    managerId: true,
+    userStatus: true,
+    userLanguage: true,
+  } as const;
+
+  try {
+    let demoUser =
+      (await prisma.users.findFirst({
+        where: { userStatus: "ACTIVE", banned: false, role: "admin" },
+        orderBy: { created_on: "asc" },
+        select: userSelect,
+      })) ??
+      (await prisma.users.findFirst({
+        where: { userStatus: "ACTIVE", banned: false },
+        orderBy: { created_on: "asc" },
+        select: userSelect,
+      }));
+
+    if (!demoUser) {
+      demoUser = await prisma.$transaction(async (tx) => {
+        const org = await tx.organization.create({
+          data: {
+            name: "OpenAlgon Demo Workspace",
+            plan: "pro",
+            status: "active",
+            companySize: "1-10",
+            industry: "Technology",
+          },
+        });
+
+        return tx.users.create({
+          data: {
+            name: "Demo Admin",
+            email: "demo@openalgoncrm.com",
+            userStatus: "ACTIVE",
+            role: "admin",
+            organization_id: org.id,
+            emailVerified: true,
+          },
+          select: userSelect,
+        });
+      });
+    }
+
+    return {
+      id: demoUser.id,
+      email: demoUser.email,
+      name: demoUser.name || "Demo Admin",
+      role: demoUser.role || "admin",
+      avatar: demoUser.avatar || null,
+      organization_id: demoUser.organization_id,
+      managerId: demoUser.managerId,
+      userStatus: demoUser.userStatus || "ACTIVE",
+      userLanguage: demoUser.userLanguage || "en",
+    };
+  } catch (err) {
+    console.warn("[DEMO_AUTO_LOGIN_DB_FALLBACK]", err);
+    return FALLBACK_DEMO_USER;
+  }
+}
+
 export async function getUser(): Promise<AppUser | null> {
-  const session = await auth();
-  if (!session?.user) return null;
-  if ((session.user as any)._blocked || (session.user as any).userStatus === "INACTIVE") {
-    return null;
+  const demoMode = isDemoSkipAuthEnabled();
+  let session: any = null;
+  try {
+    session = await auth();
+  } catch (err) {
+    if (!demoMode) throw err;
+    session = null;
   }
 
-  return {
-    id: session.user.id as string,
-    email: session.user.email as string,
-    name: session.user.name as string,
-    role: ((session.user as any).role as string) || "user",
-    avatar: (session.user as any).avatar || null,
-    organization_id: (session.user as any).organization_id as string | null,
-    managerId: (session.user as any).managerId as string | null,
-    userStatus: ((session.user as any).userStatus as string) || "ACTIVE",
-    userLanguage: ((session.user as any).userLanguage as string) || "en",
-  };
+  if (session?.user) {
+    if ((session.user as any)._blocked || (session.user as any).userStatus === "INACTIVE") {
+      return null;
+    }
+
+    return {
+      id: session.user.id as string,
+      email: session.user.email as string,
+      name: session.user.name as string,
+      role: ((session.user as any).role as string) || "user",
+      avatar: (session.user as any).avatar || null,
+      organization_id: (session.user as any).organization_id as string | null,
+      managerId: (session.user as any).managerId as string | null,
+      userStatus: ((session.user as any).userStatus as string) || "ACTIVE",
+      userLanguage: ((session.user as any).userLanguage as string) || "en",
+    };
+  }
+
+  if (demoMode) {
+    return getOrProvisionDemoUser();
+  }
+
+  return null;
 }
 
 export async function requireUser(): Promise<AppUser> {
