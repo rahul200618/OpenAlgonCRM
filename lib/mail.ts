@@ -1,7 +1,11 @@
 import { Resend } from "resend";
 import { escapeHtml } from "@/lib/security";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
+function getResendClient(): Resend | null {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) return null;
+  return new Resend(apiKey);
+}
 
 const domain = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
 const fromEmail = process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
@@ -10,7 +14,8 @@ export const sendTwoFactorTokenEmail = async (
   email: string,
   token: string
 ) => {
-  if (!process.env.RESEND_API_KEY) {
+  const resend = getResendClient();
+  if (!resend) {
     if (process.env.NODE_ENV === "development") {
       console.warn("RESEND_API_KEY not found. Skipping 2FA email (dev mode).");
     }
@@ -30,8 +35,9 @@ export const sendPasswordResetEmail = async (
   token: string
 ) => {
   const resetLink = `${domain}/new-password?token=${encodeURIComponent(token)}`;
+  const resend = getResendClient();
 
-  if (!process.env.RESEND_API_KEY) {
+  if (!resend) {
     if (process.env.NODE_ENV === "development") {
       console.warn("RESEND_API_KEY not found. Skipping reset email. LOCAL TESTING LINK:", resetLink);
     }
@@ -51,8 +57,9 @@ export const sendVerificationEmail = async (
   token: string
 ) => {
   const confirmLink = `${domain}/en/new-verification?token=${encodeURIComponent(token)}`;
+  const resend = getResendClient();
 
-  if (!process.env.RESEND_API_KEY) {
+  if (!resend) {
     if (process.env.NODE_ENV === "development") {
       console.warn("RESEND_API_KEY not found. Skipping verification email. LOCAL TESTING LINK:", confirmLink);
     }
@@ -74,8 +81,9 @@ export const sendInviteEmail = async (
 ) => {
   const inviteLink = `${domain}/invite/${encodeURIComponent(token)}`;
   const safeOrgName = escapeHtml(orgName);
+  const resend = getResendClient();
 
-  if (!process.env.RESEND_API_KEY) {
+  if (!resend) {
     if (process.env.NODE_ENV === "development") {
       console.warn("RESEND_API_KEY not found. Skipping invite email. LOCAL TESTING LINK:", inviteLink);
     }
