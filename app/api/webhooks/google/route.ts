@@ -1,30 +1,46 @@
 /**
  * OPENALGON CRM — Webhook endpoint for Google Lead Form Extensions
- *
- * Google sends lead data via webhook when a user submits a Google Ads Lead Form.
- * Configure in Google Ads: Tools → Lead Forms → Webhook integration
- *
- * Env vars needed:
- * - GOOGLE_WEBHOOK_SECRET — used to verify X-Google-Signature header
  */
 import { NextRequest, NextResponse } from "next/server";
 import { prismadb as prisma } from "@/lib/prisma";
 import { assignLead } from "@/lib/assignment-engine";
 import { findOrCreateLeadWithDuplicateCheck } from "@/lib/webhook-duplicate-check";
+import { timingSafeEqualStrings } from "@/lib/security";
+import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit";
 
 export async function POST(request: NextRequest) {
-  let body: any;
+  const ip = getClientIp(request);
+  const rateLimit = await checkRateLimit(`webhook:google:${ip}`, {
+    limit: 60,
+    windowMs: 60 * 1000,
+  });
+  if (!rateLimit.allowed) {
+    return rateLimitResponse(rateLimit);
+  }
 
+  const secret = process.env.GOOGLE_WEBHOOK_SECRET;
+  const googleKey = request.headers.get("google-key");
+
+  if (secret) {
+    if (!timingSafeEqualStrings(googleKey, secret)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+  } else if (process.env.NODE_ENV === "production") {
+    return NextResponse.json(
+      { error: "Webhook secret not configured" },
+      { status: 503 }
+    );
+  }
+
+  let body: any;
   try {
     body = await request.json();
   } catch {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
-  // Optional: verify Google-specific headers
-  const googleKey = request.headers.get("google-key");
-  if (process.env.GOOGLE_WEBHOOK_SECRET && googleKey !== process.env.GOOGLE_WEBHOOK_SECRET) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "Invalid payload" }, { status: 400 });
   }
 
   const webhookLog = await prisma.webhookLog.create({
@@ -36,10 +52,12 @@ export async function POST(request: NextRequest) {
   });
 
   try {
-    // Google Lead Form payload structure
-    const userData = body.user_column_data ?? [];
+    const userData = Array.isArray(body.user_column_data) ? body.user_column_data : [];
     const getName = (key: string) =>
-      userData.find((c: any) => c.column_name === key)?.string_value ?? "";
+      String(userData.find((c: any) => c.column_name === key)?.string_value ?? "").slice(
+        0,
+        500
+      );
 
     const source = await prisma.crm_Lead_Sources.upsert({
       where: { name: "Google Lead Form" },
@@ -73,7 +91,7 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     await prisma.webhookLog.update({
       where: { id: webhookLog.id },
-      data: { status: "failed", error: String(err) },
+      data: { status: "failed", error: String(err).slice(0, 500) },
     });
     console.error("Google webhook processing error:", err);
     return NextResponse.json({ error: "Processing failed" }, { status: 500 });

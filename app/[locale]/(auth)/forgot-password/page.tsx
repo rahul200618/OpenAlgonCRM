@@ -96,7 +96,7 @@ export default function ForgotPasswordPage() {
               </div>
               <h3 className="text-xl font-medium">Check your inbox</h3>
               <p className="text-muted-foreground">
-                We've sent a password reset link to <br/><span className="text-foreground font-medium">{email}</span>
+                We&apos;ve sent a password reset link to <br/><span className="text-foreground font-medium">{email}</span>
               </p>
               <Button
                 variant="outline"

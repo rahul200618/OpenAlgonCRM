@@ -9,8 +9,9 @@ import {
 } from "@/lib/authz";
 
 export const activateUser = async (userId: string) => {
+  let actor;
   try {
-    await requireRole(["admin"]);
+    actor = await requireRole(["admin"]);
   } catch (e) {
     if (e instanceof AuthenticationError) return { error: "Unauthorized" };
     if (e instanceof AuthorizationError) return { error: "Forbidden" };
@@ -20,9 +21,29 @@ export const activateUser = async (userId: string) => {
   if (!userId) return { error: "userId is required" };
 
   try {
+    if (actor.organization_id) {
+      const target = await prismadb.users.findUnique({
+        where: { id: userId },
+        select: { organization_id: true },
+      });
+      if (!target || target.organization_id !== actor.organization_id) {
+        return { error: "Forbidden" };
+      }
+    }
+
     const user = await prismadb.users.update({
       where: { id: userId },
       data: { userStatus: "ACTIVE" },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        avatar: true,
+        role: true,
+        userLanguage: true,
+        userStatus: true,
+        lastLoginAt: true,
+      },
     });
 
     let message;

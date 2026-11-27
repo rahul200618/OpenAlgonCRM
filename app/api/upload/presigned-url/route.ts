@@ -5,6 +5,8 @@ import { PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { storageClient, R2_BUCKET, R2_PUBLIC_URL } from "@/lib/storage";
 import { randomUUID } from "crypto";
+import { getSafeExtensionForContentType } from "@/lib/security";
+import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit";
 
 const ALLOWED_FOLDERS = ["avatars", "images", "documents", "uploads"] as const;
 type AllowedFolder = (typeof ALLOWED_FOLDERS)[number];
@@ -13,32 +15,43 @@ export async function POST(req: NextRequest) {
   const session = await getSession();
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const { filename: rawFilename, contentType, folder: rawFolder = "uploads" } = await req.json();
+  const rateLimit = await checkRateLimit(`upload:presign:${session.user.id}`, {
+    limit: 30,
+    windowMs: 60 * 1000,
+  });
+  if (!rateLimit.allowed) {
+    return rateLimitResponse(rateLimit);
+  }
 
-  // Sanitize: strip any path components to prevent path traversal
-  const filename = path.basename(rawFilename ?? "");
-  // Whitelist folder to only allow known upload destinations
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body !== "object") {
+    return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+  }
+
+  const { filename: rawFilename, contentType, folder: rawFolder = "uploads" } = body;
+
+  const filename = path.basename(String(rawFilename ?? "")).slice(0, 255);
   const folder: AllowedFolder = ALLOWED_FOLDERS.includes(rawFolder as AllowedFolder)
     ? (rawFolder as AllowedFolder)
     : "uploads";
 
-  if (!filename || !contentType) {
-    return NextResponse.json({ error: "filename and contentType are required" }, { status: 400 });
+  if (!filename || typeof contentType !== "string" || !contentType) {
+    return NextResponse.json(
+      { error: "filename and contentType are required" },
+      { status: 400 }
+    );
   }
 
-  const ALLOWED_CONTENT_TYPES = new Set([
-    "image/jpeg", "image/png", "image/gif", "image/webp",
-    "application/pdf", "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "text/plain",
-  ]);
-  if (!ALLOWED_CONTENT_TYPES.has(contentType)) {
+  const safeExt = getSafeExtensionForContentType(contentType, filename);
+  if (!safeExt) {
     return NextResponse.json({ error: "Content type not allowed" }, { status: 400 });
   }
 
-  // Fall back to "bin" if filename has no extension or extension is empty (e.g., ".")
-  const ext = filename.includes(".") ? filename.split(".").pop()?.trim() || "bin" : "bin";
-  const key = `${folder}/${randomUUID()}.${ext}`;
+  const scopeSegment = (session.user.organization_id || session.user.id).replace(
+    /[^a-zA-Z0-9_-]/g,
+    ""
+  );
+  const key = `${folder}/${scopeSegment}/${randomUUID()}.${safeExt}`;
 
   const command = new PutObjectCommand({
     Bucket: R2_BUCKET,
@@ -46,16 +59,16 @@ export async function POST(req: NextRequest) {
     ContentType: contentType,
   });
 
-  // Presigned URL valid for 10 minutes
   try {
     const presignedUrl = await getSignedUrl(storageClient, command, { expiresIn: 600 });
-
-    // The public URL where the file will be accessible after upload
     const fileUrl = `${R2_PUBLIC_URL}/${R2_BUCKET}/${key}`;
 
     return NextResponse.json({ presignedUrl, fileUrl, key });
   } catch (err) {
     console.error("Failed to generate presigned URL:", err);
-    return NextResponse.json({ error: "Failed to generate upload URL" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Failed to generate upload URL" },
+      { status: 500 }
+    );
   }
 }

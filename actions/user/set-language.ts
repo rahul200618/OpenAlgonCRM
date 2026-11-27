@@ -1,8 +1,15 @@
 "use server";
+
+import { z } from "zod";
 import { getSession } from "@/lib/auth-server";
 import { prismadb } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { Language } from "@prisma/client";
+
+const setLanguageSchema = z.object({
+  userId: z.string().trim().min(1),
+  language: z.enum(["cz", "en", "de", "uk"]),
+});
 
 export const setLanguage = async (data: {
   userId: string;
@@ -11,14 +18,25 @@ export const setLanguage = async (data: {
   const session = await getSession();
   if (!session) return { error: "Unauthorized" };
 
-  const { userId, language } = data;
+  const parsed = setLanguageSchema.safeParse(data);
+  if (!parsed.success) {
+    return { error: "Invalid language or userId" };
+  }
 
-  if (!userId) return { error: "userId is required" };
-  if (!language) return { error: "language is required" };
+  const { userId, language } = parsed.data;
 
-  // Ensure user can only update their own language unless admin
   if (session.user.id !== userId && session.user.role !== "admin") {
     return { error: "Forbidden" };
+  }
+
+  if (session.user.id !== userId && session.user.organization_id) {
+    const target = await prismadb.users.findUnique({
+      where: { id: userId },
+      select: { organization_id: true },
+    });
+    if (!target || target.organization_id !== session.user.organization_id) {
+      return { error: "Forbidden" };
+    }
   }
 
   try {

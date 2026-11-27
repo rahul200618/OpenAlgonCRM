@@ -16,11 +16,29 @@ export async function requireAuthenticated(): Promise<AuthzUser> {
 
   const dbUser = await prismadb.users.findUnique({
     where: { id: userId },
-    select: { id: true, role: true, organization_id: true },
+    select: {
+      id: true,
+      role: true,
+      organization_id: true,
+      userStatus: true,
+      banned: true,
+      banExpires: true,
+    },
   });
   if (!dbUser) throw new AuthenticationError();
 
-  return { id: dbUser.id, role: mapLegacyRole(dbUser.role), organization_id: dbUser.organization_id };
+  if (dbUser.userStatus === "INACTIVE") {
+    throw new AuthenticationError();
+  }
+  if (dbUser.banned && (!dbUser.banExpires || dbUser.banExpires > new Date())) {
+    throw new AuthenticationError();
+  }
+
+  return {
+    id: dbUser.id,
+    role: mapLegacyRole(dbUser.role),
+    organization_id: dbUser.organization_id,
+  };
 }
 
 export async function requireRole(

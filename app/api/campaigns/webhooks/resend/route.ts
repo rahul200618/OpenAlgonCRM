@@ -1,35 +1,49 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prismadb } from "@/lib/prisma";
-import { createHmac } from "crypto";
-
-function verifyResendSignature(body: string, signature: string | null): boolean {
-  if (!signature || !process.env.RESEND_WEBHOOK_SECRET) return false;
-  const expected = createHmac("sha256", process.env.RESEND_WEBHOOK_SECRET)
-    .update(body)
-    .digest("hex");
-  return signature === `sha256=${expected}`;
-}
+import { verifyHmacSha256Signature } from "@/lib/security";
+import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
+  const ip = getClientIp(req);
+  const rateLimit = await checkRateLimit(`webhook:resend:${ip}`, {
+    limit: 120,
+    windowMs: 60 * 1000,
+  });
+  if (!rateLimit.allowed) {
+    return rateLimitResponse(rateLimit);
+  }
+
   const body = await req.text();
   const signature = req.headers.get("Resend-Signature");
 
-  if (!verifyResendSignature(body, signature)) {
+  if (
+    !verifyHmacSha256Signature(
+      body,
+      process.env.RESEND_WEBHOOK_SECRET,
+      signature,
+      "sha256="
+    )
+  ) {
     return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
   }
 
-  const event = JSON.parse(body) as {
+  let event: {
     type: string;
-    data: { message_id?: string; email_id?: string; created_at: string };
+    data?: { message_id?: string; email_id?: string; created_at?: string };
   };
+  try {
+    event = JSON.parse(body);
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  }
 
-  const messageId = event.data.message_id ?? event.data.email_id;
+  const messageId = event?.data?.message_id ?? event?.data?.email_id;
   if (!messageId) return NextResponse.json({ ok: true });
 
   const send = await prismadb.crm_campaign_sends.findFirst({
     where: { resend_message_id: messageId },
   });
-  if (!send) return NextResponse.json({ ok: true }); // unknown message
+  if (!send) return NextResponse.json({ ok: true });
 
   switch (event.type) {
     case "email.delivered":

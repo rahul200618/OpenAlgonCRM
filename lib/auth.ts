@@ -1,9 +1,39 @@
-import NextAuth from "next-auth"
-import Google from "next-auth/providers/google"
-import Credentials from "next-auth/providers/credentials"
-import { PrismaAdapter } from "@auth/prisma-adapter"
-import { prismadb as prisma } from "@/lib/prisma"
-import bcrypt from "bcryptjs"
+import crypto from "crypto";
+import NextAuth from "next-auth";
+import Google from "next-auth/providers/google";
+import Credentials from "next-auth/providers/credentials";
+import { PrismaAdapter } from "@auth/prisma-adapter";
+import { prismadb as prisma } from "@/lib/prisma";
+import bcrypt from "bcryptjs";
+import { normalizeEmail } from "@/lib/security";
+
+function resolveAuthSecret(): string | undefined {
+  const configured = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET;
+  if (configured) return configured;
+  if (process.env.NODE_ENV === "production") {
+    // Let Auth.js fail closed at request time rather than embedding a fallback secret
+    return undefined;
+  }
+  const globalStore = globalThis as unknown as { __devAuthSecret?: string };
+  if (!globalStore.__devAuthSecret) {
+    globalStore.__devAuthSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return globalStore.__devAuthSecret;
+}
+
+function isUserBlocked(user: {
+  userStatus?: string | null;
+  banned?: boolean | null;
+  banExpires?: Date | null;
+}): boolean {
+  if (user.userStatus === "INACTIVE") return true;
+  if (user.banned) {
+    if (!user.banExpires || user.banExpires > new Date()) {
+      return true;
+    }
+  }
+  return false;
+}
 
 // NextAuth's PrismaAdapter expects a 'user' model, but ours is 'Users'
 const adaptedPrisma = prisma as any;
@@ -20,66 +50,89 @@ const customAdapter = {
     return adaptedPrisma.user.create({
       data: {
         ...data,
+        email: typeof data.email === "string" ? normalizeEmail(data.email) : data.email,
         // Convert Date to boolean since our schema expects Boolean
         emailVerified: !!data.emailVerified,
         // Auto-activate all Google users. Make the first one an admin.
         userStatus: "ACTIVE",
         role: isFirstUser ? "admin" : "user",
-      }
+      },
     });
-  }
+  },
 };
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   adapter: customAdapter as any,
-  session: { strategy: "jwt" },
-  secret: process.env.AUTH_SECRET || "fK3h9X8mP2vL5nQ1wZ4yB7cR6tJ0xM9r",
+  session: {
+    strategy: "jwt",
+    maxAge: 60 * 60 * 24 * 7, // 7 days
+    updateAge: 60 * 60 * 24, // Rotate session timestamp every 24h
+  },
+  secret: resolveAuthSecret(),
   trustHost: true,
-  debug: true,
+  debug: process.env.NODE_ENV === "development",
   providers: [
     Google({
       clientId: process.env.GOOGLE_CLIENT_ID,
       clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-      allowDangerousEmailAccountLinking: true,
+      allowDangerousEmailAccountLinking: false,
     }),
     Credentials({
       credentials: {
         email: { label: "Email", type: "email" },
-        password: { label: "Password", type: "password" }
+        password: { label: "Password", type: "password" },
       },
       async authorize(credentials) {
         if (!credentials?.email || !credentials?.password) return null;
+        const email = normalizeEmail(String(credentials.email));
+        const password = String(credentials.password);
+        if (!email || password.length === 0 || password.length > 128) return null;
+
         const user = await prisma.users.findUnique({
-          where: { email: credentials.email as string }
+          where: { email },
         });
         if (!user || !user.password) return null;
-        
-        const isValid = await bcrypt.compare(credentials.password as string, user.password);
+        if (isUserBlocked(user)) return null;
+
+        const isValid = await bcrypt.compare(password, user.password);
         if (!isValid) return null;
-        
+
         return user;
-      }
-    })
+      },
+    }),
   ],
   callbacks: {
     async session({ session, token }) {
       if (token.sub && session.user) {
         session.user.id = token.sub;
-        
-        let dbUser = await prisma.users.findUnique({
-          where: { id: token.sub }
+
+        const dbUser = await prisma.users.findUnique({
+          where: { id: token.sub },
+          select: {
+            id: true,
+            role: true,
+            organization_id: true,
+            managerId: true,
+            userStatus: true,
+            userLanguage: true,
+            avatar: true,
+            banned: true,
+            banExpires: true,
+          },
         });
 
-        // Removed development auto-activation hack. Users must verify their email.
-        
-        if (dbUser) {
-          (session.user as any).role = dbUser.role;
-          (session.user as any).organization_id = dbUser.organization_id;
-          (session.user as any).managerId = dbUser.managerId;
-          (session.user as any).userStatus = dbUser.userStatus;
-          (session.user as any).userLanguage = dbUser.userLanguage;
-          (session.user as any).avatar = dbUser.avatar;
+        if (!dbUser || isUserBlocked(dbUser)) {
+          (session.user as any).userStatus = "INACTIVE";
+          (session.user as any)._blocked = true;
+          return session;
         }
+
+        (session.user as any).role = dbUser.role;
+        (session.user as any).organization_id = dbUser.organization_id;
+        (session.user as any).managerId = dbUser.managerId;
+        (session.user as any).userStatus = dbUser.userStatus;
+        (session.user as any).userLanguage = dbUser.userLanguage;
+        (session.user as any).avatar = dbUser.avatar;
       }
       return session;
     },
@@ -88,9 +141,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         token.sub = user.id;
       }
       return token;
-    }
-  }
-})
+    },
+  },
+});
 
 export type AppUser = {
   id: string;
@@ -107,17 +160,20 @@ export type AppUser = {
 export async function getUser(): Promise<AppUser | null> {
   const session = await auth();
   if (!session?.user) return null;
-  
+  if ((session.user as any)._blocked || (session.user as any).userStatus === "INACTIVE") {
+    return null;
+  }
+
   return {
     id: session.user.id as string,
     email: session.user.email as string,
     name: session.user.name as string,
-    role: (session.user as any).role as string || "user",
+    role: ((session.user as any).role as string) || "user",
     avatar: (session.user as any).avatar || null,
     organization_id: (session.user as any).organization_id as string | null,
     managerId: (session.user as any).managerId as string | null,
-    userStatus: (session.user as any).userStatus as string || "ACTIVE",
-    userLanguage: (session.user as any).userLanguage as string || "en",
+    userStatus: ((session.user as any).userStatus as string) || "ACTIVE",
+    userLanguage: ((session.user as any).userLanguage as string) || "en",
   };
 }
 

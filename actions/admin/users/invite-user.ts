@@ -1,4 +1,5 @@
 "use server";
+import { z } from "zod";
 import { prismadb } from "@/lib/prisma";
 import InviteUserEmail from "@/emails/InviteUser";
 import resendHelper from "@/lib/resend";
@@ -9,6 +10,13 @@ import {
   AuthenticationError,
   AuthorizationError,
 } from "@/lib/authz";
+import { normalizeEmail } from "@/lib/security";
+
+const inviteSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  email: z.string().trim().email().max(254),
+  language: z.enum(["cz", "en", "de", "uk"]),
+});
 
 export const inviteUser = async (data: {
   name: string;
@@ -24,16 +32,18 @@ export const inviteUser = async (data: {
     throw e;
   }
 
+  const parsed = inviteSchema.safeParse(data);
+  if (!parsed.success) {
+    return { error: "Valid Name, Email, and Language are required!" };
+  }
+
   const inviter = await prismadb.users.findUnique({
     where: { id: actor.id },
     select: { name: true },
   });
 
-  const { name, email, language } = data;
-
-  if (!name || !email || !language) {
-    return { error: "Name, Email, and Language is required!" };
-  }
+  const { name, language } = parsed.data;
+  const email = normalizeEmail(parsed.data.email);
 
   let resend;
   try {
@@ -44,6 +54,7 @@ export const inviteUser = async (data: {
 
   const checkexisting = await prismadb.users.findFirst({
     where: { email },
+    select: { id: true },
   });
 
   if (checkexisting) {
@@ -58,6 +69,7 @@ export const inviteUser = async (data: {
         userStatus: "ACTIVE",
         userLanguage: language as Language,
         role: "user",
+        ...(actor.organization_id ? { organization_id: actor.organization_id } : {}),
       },
       select: {
         id: true,
@@ -76,9 +88,11 @@ export const inviteUser = async (data: {
     }
 
     await resend.emails.send({
-      from: `${process.env.NEXT_PUBLIC_APP_NAME} <${process.env.EMAIL_FROM}>`,
+      from: `${process.env.NEXT_PUBLIC_APP_NAME || "OpenAlgon CRM"} <${
+        process.env.EMAIL_FROM || process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev"
+      }>`,
       to: user.email,
-      subject: `You have been invited to ${process.env.NEXT_PUBLIC_APP_NAME}`,
+      subject: `You have been invited to ${process.env.NEXT_PUBLIC_APP_NAME || "OpenAlgon CRM"}`,
       react: InviteUserEmail({
         invitedByUsername: inviter?.name || "admin",
         username: user.name!,

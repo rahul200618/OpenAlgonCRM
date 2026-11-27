@@ -20,6 +20,16 @@ export const setUserRole = async (userId: string, role: AppRole) => {
   }
 
   try {
+    if (actor.organization_id) {
+      const target = await prismadb.users.findUnique({
+        where: { id: userId },
+        select: { organization_id: true },
+      });
+      if (!target || target.organization_id !== actor.organization_id) {
+        return { error: "Forbidden" };
+      }
+    }
+
     const user = await prismadb.users.update({
       where: { id: userId },
       data: { role },

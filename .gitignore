@@ -88,6 +88,10 @@ android/app/build/
 # Tauri / Rust build output
 src-tauri/target/
 
+# Visual Studio / stray root Android build artifacts
+.vs/
+/app/build/
+
 # OS-specific files
 Thumbs.db
 desktop.ini

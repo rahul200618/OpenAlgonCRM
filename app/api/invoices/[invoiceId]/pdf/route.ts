@@ -24,14 +24,27 @@ export async function GET(
 
   const invoice = await prismadb.invoices.findUnique({
     where: { id: invoiceId },
-    select: { createdBy: true, status: true, pdfStorageKey: true },
+    select: {
+      createdBy: true,
+      status: true,
+      pdfStorageKey: true,
+      organization_id: true,
+    },
   });
   if (!invoice) return notFoundOrForbiddenResponse();
 
   if (
+    user.organization_id &&
+    invoice.organization_id &&
+    user.organization_id !== invoice.organization_id
+  ) {
+    return notFoundOrForbiddenResponse();
+  }
+
+  if (
     !canReadInvoice(
       { status: invoice.status as InvoiceStatus, createdBy: invoice.createdBy },
-      { id: user.id, role: user.role },
+      { id: user.id, role: user.role }
     )
   ) {
     return notFoundOrForbiddenResponse();
@@ -40,7 +53,7 @@ export async function GET(
   if (!invoice.pdfStorageKey) {
     return NextResponse.json(
       { error: "PDF not yet generated. Issue the invoice first." },
-      { status: 404 },
+      { status: 404 }
     );
   }
 

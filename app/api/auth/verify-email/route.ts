@@ -1,57 +1,77 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { prismadb as prisma } from "@/lib/prisma";
+import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit";
+
+const verifyEmailSchema = z.object({
+  token: z.string().trim().min(16, "Invalid token").max(256),
+});
 
 export async function POST(req: Request) {
   try {
-    const { token } = await req.json();
-
-    if (!token) {
-      return new NextResponse("Missing token", { status: 400 });
+    const ip = getClientIp(req);
+    const rateLimit = await checkRateLimit(`auth:verify:${ip}`, {
+      limit: 15,
+      windowMs: 15 * 60 * 1000,
+    });
+    if (!rateLimit.allowed) {
+      return rateLimitResponse(rateLimit);
     }
 
+    const rawBody = await req.json().catch(() => null);
+    const parsed = verifyEmailSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return new NextResponse("Missing or invalid token", { status: 400 });
+    }
+
+    const { token } = parsed.data;
     const existingToken = await prisma.verificationToken.findUnique({
-      where: {
-        token,
-      },
+      where: { token },
     });
 
     if (!existingToken) {
       return new NextResponse("Token does not exist!", { status: 400 });
     }
 
-    const hasExpired = new Date(existingToken.expires) < new Date();
-
-    if (hasExpired) {
+    if (new Date(existingToken.expires) < new Date()) {
+      await prisma.verificationToken.deleteMany({
+        where: { identifier: existingToken.identifier, token: existingToken.token },
+      });
       return new NextResponse("Token has expired!", { status: 400 });
     }
 
     const existingUser = await prisma.users.findUnique({
-      where: {
-        email: existingToken.identifier,
-      },
+      where: { email: existingToken.identifier },
+      select: { id: true },
     });
 
     if (!existingUser) {
       return new NextResponse("Email does not exist!", { status: 400 });
     }
 
-    await prisma.users.update({
-      where: {
-        id: existingUser.id,
-      },
-      data: {
-        emailVerified: true,
-        userStatus: "ACTIVE", // Activate the user
-        email: existingToken.identifier, // Update email if they changed it
-      },
+    const verified = await prisma.$transaction(async (tx) => {
+      const deleted = await tx.verificationToken.deleteMany({
+        where: {
+          identifier: existingToken.identifier,
+          token: existingToken.token,
+        },
+      });
+      if (deleted.count !== 1) return false;
+
+      await tx.users.update({
+        where: { id: existingUser.id },
+        data: {
+          emailVerified: true,
+          userStatus: "ACTIVE",
+          email: existingToken.identifier,
+        },
+      });
+      return true;
     });
 
-    await prisma.verificationToken.delete({
-      where: {
-        id: (existingToken as any).id || existingToken.token,
-        token: existingToken.token
-      },
-    });
+    if (!verified) {
+      return new NextResponse("Invalid or expired token", { status: 400 });
+    }
 
     return NextResponse.json({ success: "Email verified successfully!" });
   } catch (error) {

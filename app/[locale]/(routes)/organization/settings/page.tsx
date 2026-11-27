@@ -20,8 +20,16 @@ export default async function OrganizationSettingsPage() {
   const org = await prismadb.organization.findUnique({
     where: { id: session.user.organization_id },
     include: {
-      users: true,
-    }
+      users: {
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          userStatus: true,
+        },
+      },
+    },
   });
 
   if (!org) {
@@ -53,7 +61,7 @@ export default async function OrganizationSettingsPage() {
               <Building2 className="w-5 h-5 text-primary" />
               Workspace Profile
             </CardTitle>
-            <CardDescription>Update your organization's name and details.</CardDescription>
+            <CardDescription>Update your organization&apos;s name and details.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="grid gap-2">

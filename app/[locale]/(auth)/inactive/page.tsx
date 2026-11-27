@@ -4,7 +4,6 @@ import { prismadb } from "@/lib/prisma";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import TryAgain from "./components/TryAgain";
-import { Users } from "@prisma/client";
 import {
   Card,
   CardContent,
@@ -12,19 +11,27 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
-const PendingPage = async () => {
-  const adminUsers: Users[] = await prismadb.users.findMany({
-    where: {
-      role: "admin",
-      userStatus: "ACTIVE",
-    },
-  });
-
+const InactivePage = async () => {
   const session = await getSession();
 
-  if (session?.user.userStatus !== "INACTIVE") {
+  if (!session || session.user.userStatus !== "INACTIVE") {
     return redirect("/");
   }
+
+  const adminUsers = session.user.organization_id
+    ? await prismadb.users.findMany({
+        where: {
+          role: "admin",
+          userStatus: "ACTIVE",
+          organization_id: session.user.organization_id,
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+        },
+      })
+    : [];
 
   return (
     <Card className="p-10 space-y- m-10">
@@ -38,20 +45,19 @@ const PendingPage = async () => {
       <CardContent>
         <h2 className="flex justify-center text-xl">Admin List</h2>
         <div className="flex flex-wrap justify-center">
-          {adminUsers &&
-            adminUsers?.map((user: Users) => (
-              <div
-                key={user.id}
-                className="flex flex-col p-5 m-2 gap-3 border rounded-md"
-              >
-                <div>
-                  <p className="font-bold">{user.name}</p>
-                  <p>
-                    <Link href={`mailto:  ${user.email}`}>{user.email}</Link>
-                  </p>
-                </div>
+          {adminUsers.map((user) => (
+            <div
+              key={user.id}
+              className="flex flex-col p-5 m-2 gap-3 border rounded-md"
+            >
+              <div>
+                <p className="font-bold">{user.name}</p>
+                <p>
+                  <Link href={`mailto:${user.email}`}>{user.email}</Link>
+                </p>
               </div>
-            ))}
+            </div>
+          ))}
         </div>
 
         <div className="flex flex-col md:flex-row space-x-2 justify-center items-center pt-5">
@@ -66,4 +72,4 @@ const PendingPage = async () => {
   );
 };
 
-export default PendingPage;
+export default InactivePage;

@@ -1,16 +1,11 @@
+import { sanitizeCsvCell } from "@/lib/security";
 import type { ChartDataPoint } from "./types";
 
-function escapeCSV(value: string | number): string {
-  const str = String(value);
-  if (str.includes(",") || str.includes('"') || str.includes("\n")) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
-
 export function generateCSV(data: ChartDataPoint[], headers: string[]): string {
-  const headerRow = headers.join(",");
+  const headerRow = headers.map((header) => sanitizeCsvCell(header)).join(",");
   if (data.length === 0) return headerRow;
-  const rows = data.map((row) => [escapeCSV(row.name), escapeCSV(row.Number)].join(","));
+  const rows = data.map((row) =>
+    [sanitizeCsvCell(row.name), sanitizeCsvCell(row.Number)].join(",")
+  );
   return [headerRow, ...rows].join("\n");
 }
