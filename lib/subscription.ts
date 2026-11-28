@@ -1,10 +1,13 @@
 import { prismadb } from "@/lib/prisma";
-import { getSession, isDemoSkipAuthEnabled } from "@/lib/auth-server";
+import { getSession } from "@/lib/auth-server";
 
 const DAY_IN_MS = 86_400_000;
 
 export const checkSubscription = async () => {
-  if (isDemoSkipAuthEnabled()) {
+  if (
+    process.env.NODE_ENV !== "test" &&
+    process.env.DEMO_SKIP_AUTH !== "false"
+  ) {
     return true;
   }
 

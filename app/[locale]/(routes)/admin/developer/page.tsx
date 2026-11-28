@@ -88,18 +88,32 @@ export default async function DeveloperPage() {
     redirect("/en");
   }
 
-  // Seed missing flags on first visit
-  for (const flag of DEFAULT_FLAGS) {
-    await prisma.featureFlag.upsert({
-      where: { key: flag.key },
-      create: flag,
-      update: {},
-    });
-  }
+  let flags: {
+    key: string;
+    label: string;
+    description: string | null;
+    enabled: boolean;
+  }[] = DEFAULT_FLAGS;
 
-  const flags = await prisma.featureFlag.findMany({
-    orderBy: { key: "asc" },
-  });
+  try {
+    // Seed missing flags on first visit
+    for (const flag of DEFAULT_FLAGS) {
+      await prisma.featureFlag.upsert({
+        where: { key: flag.key },
+        create: flag,
+        update: {},
+      });
+    }
+
+    const dbFlags = await prisma.featureFlag.findMany({
+      orderBy: { key: "asc" },
+    });
+    if (dbFlags.length > 0) {
+      flags = dbFlags;
+    }
+  } catch (err) {
+    console.warn("[DeveloperPage] Using default feature flags (DB unavailable):", err);
+  }
 
   return (
     <div className="container mx-auto py-8 px-4">
