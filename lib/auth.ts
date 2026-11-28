@@ -113,20 +113,40 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       if (token.sub && session.user) {
         session.user.id = token.sub;
 
-        const dbUser = await prisma.users.findUnique({
-          where: { id: token.sub },
-          select: {
-            id: true,
-            role: true,
-            organization_id: true,
-            managerId: true,
-            userStatus: true,
-            userLanguage: true,
-            avatar: true,
-            banned: true,
-            banExpires: true,
-          },
-        });
+        let dbUser: {
+          id: string;
+          role: string;
+          organization_id: string | null;
+          managerId: string | null;
+          userStatus: string;
+          userLanguage: string;
+          avatar: string | null;
+          banned: boolean;
+          banExpires: Date | null;
+        } | null = null;
+
+        try {
+          dbUser = await prisma.users.findUnique({
+            where: { id: token.sub },
+            select: {
+              id: true,
+              role: true,
+              organization_id: true,
+              managerId: true,
+              userStatus: true,
+              userLanguage: true,
+              avatar: true,
+              banned: true,
+              banExpires: true,
+            },
+          });
+        } catch (err) {
+          // DB unavailable — keep the token-cached user data so the session
+          // remains valid and pages can still render in demo / degraded mode.
+          console.warn("[auth] session callback DB error (using token fallback):", (err as any)?.message ?? err);
+          // Preserve any role/org_id already embedded in the JWT token
+          return session;
+        }
 
         if (!dbUser || isUserBlocked(dbUser)) {
           (session.user as any).userStatus = "INACTIVE";
